@@ -2150,6 +2150,95 @@ runs:
         echo "✅ Other patches applied"
         echo "::endgroup::"
 
+    - name: Add ZRAM compression (lz4kd / lz4k_oplus)
+      if: ${{ env.OP_ZRAM == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "::group::Add ZRAM compression (lz4kd / lz4k_oplus)"
+        case "${KERNEL_VER:-}" in
+          5.10|5.15|6.1|6.6) ;;
+          *) echo "::error::ZRAM 压缩补丁仅支持 5.10~6.6（当前 ${KERNEL_VER:-未知}）"; exit 1 ;;
+        esac
+
+        ZRAM_RES="$GITHUB_WORKSPACE/zram"
+        ZRAM_CFG="$GITHUB_WORKSPACE/config/zram.config"
+        [ -d "$ZRAM_RES/lz4" ] || { echo "::error::缺少 zram/lz4 资源"; exit 1; }
+        [ -f "$ZRAM_RES/apply_lz4_neon.sh" ] || { echo "::error::缺少 zram/apply_lz4_neon.sh"; exit 1; }
+        [ -d "$ZRAM_RES/include/linux" ] || { echo "::error::缺少 zram/include/linux"; exit 1; }
+        [ -f "$ZRAM_CFG" ] || { echo "::error::缺少 config/zram.config"; exit 1; }
+
+        SUKISU_PATCHES="$GITHUB_WORKSPACE/SukiSU_patch"
+        rm -rf "$SUKISU_PATCHES"
+        cloned=0
+        for attempt in 1 2 3; do
+          echo "🔄 克隆 SukiSU_patch（第 $attempt/3 次）"
+          if git clone --depth 1 https://github.com/ShirkNeko/SukiSU_patch.git "$SUKISU_PATCHES"; then
+            cloned=1
+            break
+          fi
+          rm -rf "$SUKISU_PATCHES"
+          sleep $((attempt * 10))
+        done
+        [ "$cloned" = "1" ] || { echo "::error::克隆 SukiSU_patch 失败"; exit 1; }
+
+        PATCH_DIR="$SUKISU_PATCHES/other/zram/zram_patch/$KERNEL_VER"
+        LZ4KD_PATCH="$PATCH_DIR/lz4kd.patch"
+        LZ4K_OPLUS_PATCH="$PATCH_DIR/lz4k_oplus.patch"
+        for res in "$LZ4KD_PATCH" "$LZ4K_OPLUS_PATCH" \
+                   "$SUKISU_PATCHES/other/zram/lz4k/include/linux" \
+                   "$SUKISU_PATCHES/other/zram/lz4k/lib" \
+                   "$SUKISU_PATCHES/other/zram/lz4k/crypto" \
+                   "$SUKISU_PATCHES/other/zram/lz4k_oplus"; do
+          [ -e "$res" ] || { echo "::error::缺少 ZRAM 补丁资源: $res"; exit 1; }
+        done
+
+        cd "$COMMON_KERNEL_FOLDER"
+
+        echo "升级 LZ4..."
+        rm -f lib/lz4/lz4_compress.c lib/lz4/lz4_decompress.c lib/lz4/lz4defs.h lib/lz4/lz4hc_compress.c
+        cp -r "$ZRAM_RES/lz4/." ./lib/lz4/
+        cp -r "$ZRAM_RES/include/linux/." ./include/linux/
+        bash "$ZRAM_RES/apply_lz4_neon.sh"
+
+        if [ -f fs/f2fs/Makefile ] && ! grep -qF 'f2fs-$(CONFIG_F2FS_IOSTAT) += iostat.o' fs/f2fs/Makefile; then
+          echo 'f2fs-$(CONFIG_F2FS_IOSTAT) += iostat.o' >> fs/f2fs/Makefile
+        fi
+
+        cp -r "$SUKISU_PATCHES/other/zram/lz4k/include/linux/." ./include/linux/
+        cp -r "$SUKISU_PATCHES/other/zram/lz4k/lib/." ./lib/
+        cp -r "$SUKISU_PATCHES/other/zram/lz4k/crypto/." ./crypto/
+        cp -r "$SUKISU_PATCHES/other/zram/lz4k_oplus" ./lib/
+
+        cp "$LZ4KD_PATCH" ./lz4kd.patch
+        if ! patch -p1 -F 3 < lz4kd.patch; then
+          echo "::warning::lz4kd.patch 未能干净应用（可能已包含或被上游改动），继续"
+        fi
+        cp "$LZ4K_OPLUS_PATCH" ./lz4k_oplus.patch
+        if ! patch -p1 -F 3 < lz4k_oplus.patch; then
+          echo "::warning::lz4k_oplus.patch 未能干净应用（可能已包含或被上游改动），继续"
+        fi
+        rm -f lz4kd.patch lz4k_oplus.patch
+
+        DEFCONFIG_FILE="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+        if grep -q '^CONFIG_ZSMALLOC=' "$DEFCONFIG_FILE"; then
+          sed -i 's/^CONFIG_ZSMALLOC=m$/CONFIG_ZSMALLOC=y/' "$DEFCONFIG_FILE"
+        else
+          echo 'CONFIG_ZSMALLOC=y' >> "$DEFCONFIG_FILE"
+        fi
+        sed -i 's/^CONFIG_ZRAM=m$/CONFIG_ZRAM=y/' "$DEFCONFIG_FILE"
+        grep -q '^CONFIG_ZRAM=y$' "$DEFCONFIG_FILE" || echo 'CONFIG_ZRAM=y' >> "$DEFCONFIG_FILE"
+
+        # ZRAM_BACKEND_* 只有 6.12+ 的 Kconfig 才有，老内核写进去会直接报未知符号
+        if [ "$(printf '%s\n' 6.12 "$KERNEL_VER" | sort -V | head -1)" = "6.12" ]; then
+          grep '^CONFIG_ZRAM_BACKEND_' "$ZRAM_CFG" >> "$DEFCONFIG_FILE"
+        else
+          grep -v '^CONFIG_ZRAM_BACKEND_' "$ZRAM_CFG" >> "$DEFCONFIG_FILE"
+        fi
+
+        echo "✅ ZRAM 补丁与配置已就绪"
+        echo "::endgroup::"
+
     - name: Add Faster SDP Charging support
       if: ${{ env.OP_SDP900MA == 'true' }}
       shell: bash
