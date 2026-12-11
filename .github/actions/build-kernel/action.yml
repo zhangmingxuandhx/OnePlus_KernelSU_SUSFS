@@ -2210,15 +2210,36 @@ runs:
         cp -r "$SUKISU_PATCHES/other/zram/lz4k/crypto/." ./crypto/
         cp -r "$SUKISU_PATCHES/other/zram/lz4k_oplus" ./lib/
 
+        # kernel/module.c 留给后面「Disable Vendor / Kernel Modules」步骤按厂商原始上下文打
+        # CONFIG_DEBLOAT_VENDOR_MODULES 补丁；lz4kd 自带的 module.c hunk 会改写同一个
+        # blacklisted() 函数，导致那条补丁的 hunk #2/#3 必然失败，所以这里跳过该文件。
         cp "$LZ4KD_PATCH" ./lz4kd.patch
-        if ! patch -p1 -F 3 < lz4kd.patch; then
+        # GNU patch 没有 --exclude，先把 module.c 那一段切掉
+        awk '/^diff -u a\/kernel\/module\.c/ {skip=1; next} /^diff -u / {skip=0} !skip' \
+          lz4kd.patch > lz4kd_nomod.patch
+        if ! patch -p1 -F 3 < lz4kd_nomod.patch; then
           echo "::warning::lz4kd.patch 未能干净应用（可能已包含或被上游改动），继续"
         fi
         cp "$LZ4K_OPLUS_PATCH" ./lz4k_oplus.patch
         if ! patch -p1 -F 3 < lz4k_oplus.patch; then
           echo "::warning::lz4k_oplus.patch 未能干净应用（可能已包含或被上游改动），继续"
         fi
-        rm -f lz4kd.patch lz4k_oplus.patch
+        rm -f lz4kd.patch lz4kd_nomod.patch lz4k_oplus.patch
+
+        # 被跳过的 module.c 里只有这一段仍需要：容忍符号版本 / vermagic 不一致
+        python3 - <<'PYREL'
+        import pathlib
+        path = pathlib.Path("kernel/module.c")
+        src = path.read_text(encoding="utf-8", errors="surrogateescape")
+        old = 'bad_version:\n\tpr_warn("%s: disagrees about version of symbol %s\\n",\n\t       info->name, symname);\n\treturn 0;'
+        new = 'bad_version:\n\treturn 1;'
+        n = src.count(old)
+        if n:
+            path.write_text(src.replace(old, new), encoding="utf-8", errors="surrogateescape")
+        print(f"bad_version 放宽: {n} 处")
+        if not n:
+            print("::warning::bad_version 放宽未命中（厂商实现已变），zram 仍可用")
+        PYREL
 
         DEFCONFIG_FILE="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
         if grep -q '^CONFIG_ZSMALLOC=' "$DEFCONFIG_FILE"; then
