@@ -2915,6 +2915,23 @@ runs:
         sed -i '/^CONFIG_DEBUG_INFO_BTF/d' "$DEFCONFIG"
         printf 'CONFIG_DEBUG_INFO_BTF=n\nCONFIG_DEBUG_INFO_BTF_MODULES=n\n' >> "$DEFCONFIG"
 
+    - name: Fix A13 vendor link deps
+      if: ${{ env.OP_OS_VERSION == 'A13' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "Fix A13 vendor link deps"
+        # modules_and_devicetree 里的 drivers/soc/oplus/sensor（CONFIG_OPLUS_FEATURE_SENSOR_CFG，
+        # Kconfig default y）会引用 qcom_smem_alloc 与 get_project，而 gki_defconfig 既没开
+        # CONFIG_QCOM_SMEM，OPLUS_FEATURE_OPROJECT 又是 default n → 内置链接 vmlinux 必失败。
+        # 该驱动只提供 /proc 信息节点，改成模块即可避免进入 vmlinux；QCOM_SMEM 显式内置。
+        DEFCONFIG="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+        sed -i 's/^CONFIG_OPLUS_FEATURE_SENSOR_CFG=y$/CONFIG_OPLUS_FEATURE_SENSOR_CFG=m/' "$DEFCONFIG"
+        grep -q '^CONFIG_OPLUS_FEATURE_SENSOR_CFG=' "$DEFCONFIG" || echo 'CONFIG_OPLUS_FEATURE_SENSOR_CFG=m' >> "$DEFCONFIG"
+        sed -i 's/^CONFIG_QCOM_SMEM=m$/CONFIG_QCOM_SMEM=y/' "$DEFCONFIG"
+        grep -q '^CONFIG_QCOM_SMEM=y$' "$DEFCONFIG" || echo 'CONFIG_QCOM_SMEM=y' >> "$DEFCONFIG"
+        grep -E '^CONFIG_(OPLUS_FEATURE_SENSOR_CFG|QCOM_SMEM)=' "$DEFCONFIG" || true
+
     - name: Build Kernel
       id: build_kernel_step
       shell: bash
