@@ -1,0 +1,39 @@
+name: Finish A13 ZRAM
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+
+jobs:
+  finish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and apply
+        run: |
+          set -euo pipefail
+          ok=0
+          for i in 1 2 3; do
+            if curl -fsSL --retry 3 --max-time 180 -o /tmp/gap.patch \
+                 "https://aka.doubaocdn.com/s/U5M89DSsFE"; then ok=1; break; fi
+            echo "第 $i 次下载失败，重试"; sleep 10
+          done
+          [ "$ok" = "1" ] || { echo "::error::下载失败，改用手动上传 zip"; exit 1; }
+          git apply --check /tmp/gap.patch && git apply /tmp/gap.patch \
+            || { echo "尝试三方合并"; git apply --3way /tmp/gap.patch; }
+          git config user.name "a13-bot"
+          git config user.email "a13-bot@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: 补齐 zram 资源与 A13 设备配置"
+          git show --stat --oneline HEAD | tail -20
+      - name: Push
+        run: |
+          set -euo pipefail
+          if git push origin HEAD:main; then
+            echo "✅ 已推送到 main"
+          else
+            git push origin HEAD:a13-zram
+            echo "### 已推送到 a13-zram，请开 PR 合并" >> "$GITHUB_STEP_SUMMARY"
+          fi
