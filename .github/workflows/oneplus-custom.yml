@@ -7,6 +7,14 @@ permissions:
 on:
   workflow_dispatch:
     inputs:
+      op_model_a13:
+        description: '选择要构建的设备（A13）'
+        required: false
+        type: choice
+        default: '不构建 (A13)'
+        options:
+          - '不构建 (A13)'
+          - "OnePlus-Ace2-Pro-5.15.94 (A13)"
       op_model_a15:
         description: '选择要构建的设备（A15）'
         required: false
@@ -231,6 +239,11 @@ on:
         required: false
         type: boolean
         default: false
+      enable_zram:
+        description: '启用 ZRAM 压缩算法（lz4kd / lz4k_oplus，仅 5.10~6.6）'
+        required: false
+        type: boolean
+        default: true
       optimize_level:
         description: '编译器优化级别'
         required: true
@@ -284,21 +297,28 @@ jobs:
           # 从 choice 值 "OnePlus xxx (Axx)" 解析出显示名与 os_version（A15→a15 / A16→a16）
           # 显示名是扁平化设备名（OnePlus-ACE2Pro），需遍历 configs/ 目录重算每个 stem
           # 的扁平名来匹配真实配置文件（与 zip 命名规则一致）
+          sel_a13='${{ inputs.op_model_a13 }}'
           sel_a15='${{ inputs.op_model_a15 }}'
           sel_a16='${{ inputs.op_model_a16 }}'
           selected=""
-          if [ -n "$sel_a15" ] && [ "$sel_a15" != "不构建 (A15)" ]; then
-            selected="$sel_a15"
-          fi
-          if [ -n "$sel_a16" ] && [ "$sel_a16" != "不构建 (A16)" ]; then
+          for pair in "A13|$sel_a13|不构建 (A13)" \
+                      "A15|$sel_a15|不构建 (A15)" \
+                      "A16|$sel_a16|不构建 (A16)"; do
+            grp="${pair%%|*}"
+            rest="${pair#*|}"
+            val="${rest%%|*}"
+            skip="${rest#*|}"
+            [ -n "$val" ] || continue
+            [ "$val" = "$skip" ] && continue
             if [ -n "$selected" ]; then
-              echo "::error::A15 与 A16 只能选择一个设备"
+              echo "::error::A13 / A15 / A16 只能选择一个设备（已选 $selected，又选了 $val）"
               exit 1
             fi
-            selected="$sel_a16"
-          fi
+            selected="$val"
+            echo "Selection group: $grp"
+          done
           if [ -z "$selected" ]; then
-            echo "::error::请在 A15 或 A16 中选择一个要构建的设备"
+            echo "::error::请在 A13 / A15 / A16 中选择一个要构建的设备"
             exit 1
           fi
           model_display="${selected% *}"
@@ -409,8 +429,10 @@ jobs:
           [ "${{ inputs.enable_bbg }}" = "true" ] && bbg=true
           net=false
           [ "${{ inputs.enable_network_enhancement }}" = "true" ] && net=true
+          zram=false
+          [ "${{ inputs.enable_zram }}" = "true" ] && zram=true
           device=$(echo "$device" | jq -c \
-            --argjson dn "$dn" --argjson bbg "$bbg" --argjson net "$net" \
+            --argjson dn "$dn" --argjson bbg "$bbg" --argjson net "$net" --argjson zram "$zram" \
             '.ds = $dn
             | .ntsync = $dn
             | .bbg = ($bbg and (.bbg // false))
@@ -418,10 +440,12 @@ jobs:
             | .bbr3 = ($net and (.bbr3 // false))
             | .ttl = ($net and (.ttl // false))
             | .ip_set = ($net and (.ip_set // false))
-            | .network_enhancement = $net')
+            | .network_enhancement = $net
+            | .zram = $zram')
           echo "Droidspaces/NTSync override: $dn"
           echo "BBG override: $bbg"
           echo "Network enhancement override: $net"
+          echo "ZRAM compression override: $zram"
 
           # KernelSU 变体（固定默认分支：SukiSU-Nova→builtin, BakaSU→main, FinaSU→master）
           ksu_variant='${{ inputs.ksu_variant }}'

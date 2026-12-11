@@ -21,6 +21,7 @@ on:
         required: true
         type: choice
         options:
+          - A13
           - A15+16
           - A15
           - A16
@@ -183,6 +184,9 @@ jobs:
               ;;
             A16)
               jq_filter="map(select(.os_version == \"A16\"))"
+              ;;
+            A13)
+              jq_filter="map(select(.os_version == \"A13\"))"
               ;;
             android*-*.*)
               # Extract android version and kernel version
